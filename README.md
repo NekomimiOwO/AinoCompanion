@@ -24,6 +24,8 @@ A video of an older version of the mod:
 - <del>Remove: "NavMeshObstacle Carving Conflict: The PhysGrabCart actively carves a dynamic hole in the NavMesh. The Unity NavMeshAgent's native obstacle avoidance would detect this hole and force the agent to violently brake (dropping speed from 3.5m/s to ~1.5m/s) to prevent "falling off" the NavMesh." from the readme, since she walks normally near the cart—even generating NavMesh paths through it.
 - <del>Make the interpolation system better.</del>
 
+"If two or more players are holding the item, she will not carry it to prevent sync errors." (is that true? i think she will carry the item and release others players grab on it)
+
 ## Network Infrastructure Hardening To-Do List (It will not be done soon)
 
 ### Verified Architecture Notes
