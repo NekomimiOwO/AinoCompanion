@@ -155,11 +155,6 @@ namespace ElsaPetMod
 
         private IEnumerator Start()
         {
-            if (PhotonNetwork.NetworkingClient != null && PhotonNetwork.NetworkingClient.LoadBalancingPeer != null)
-            {
-                PhotonNetwork.NetworkingClient.LoadBalancingPeer.TrafficStatsEnabled = true;
-            }
-
             yield return new WaitForSeconds(0.2f);
 
             if (PhotonNetwork.InRoom && !PhotonNetwork.OfflineMode && !PhotonNetwork.IsMasterClient)
@@ -570,6 +565,7 @@ namespace ElsaPetMod
 
         public void SetScaleMultiplier(float multiplier)
         {
+            if (!float.IsFinite(multiplier) || (PetPhotonNetwork.InOnlineRoom && !PhotonNetwork.IsMasterClient)) return;
             multiplier = Mathf.Clamp(multiplier, 0.1f, 5.0f);
 
             if (PhotonNetwork.InRoom)
@@ -578,12 +574,19 @@ namespace ElsaPetMod
             }
             else
             {
-                SyncScaleRPC(multiplier);
+                ApplySynchronizedScale(multiplier);
             }
         }
 
         [PunRPC]
-        private void SyncScaleRPC(float multiplier)
+        private void SyncScaleRPC(float multiplier, PhotonMessageInfo info)
+        {
+            if (PetPhotonNetwork.InOnlineRoom &&
+                (info.Sender == null || info.Sender.ActorNumber != PhotonNetwork.MasterClient?.ActorNumber)) return;
+            if (multiplier >= 0.1f && multiplier <= 5f) ApplySynchronizedScale(multiplier);
+        }
+
+        private void ApplySynchronizedScale(float multiplier)
         {
             transform.localScale = Vector3.one * multiplier;
 

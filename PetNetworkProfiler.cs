@@ -20,8 +20,6 @@ namespace ElsaPetMod
         private int lastReceivedBps = 0;
         private float timer = 0f;
 
-        public const int EstimatedStatePacketSize = 60;
-
         private void Awake()
         {
             if (Instance != null && Instance != this)
@@ -76,7 +74,7 @@ namespace ElsaPetMod
                 sb.AppendLine($"=== [Ai-Chan Network : {trigger}] ===");
                 sb.AppendLine($"Total Uptime: {t.Hours:D2}h:{t.Minutes:D2}m:{t.Seconds:D2}s");
                 sb.AppendLine("-------------------------------------------------");
-                sb.AppendLine("[ STEAM NETWORKING (MOD DATA) ]");
+                sb.AppendLine("[ PHOTON SNAPSHOTS (PAYLOAD ONLY) ]");
                 sb.AppendLine($"Current Upload: {lastSentBps} B/s | Current Download: {lastReceivedBps} B/s");
                 sb.AppendLine($"Total Upload: {totalBytesSent / 1024f:F2} KB | Total Download: {totalBytesReceived / 1024f:F2} KB");
                 sb.Append("=================================================");

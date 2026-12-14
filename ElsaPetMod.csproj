@@ -6,31 +6,26 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>AiChanCompanion</AssemblyName>
     <RootNamespace>ElsaPetMod</RootNamespace>
-
-    <!-- Caminhos base parametrizados -->
     <GameDir Condition="'$(GameDir)' == ''">C:\Program Files (x86)\Steam\steamapps\common\REPO</GameDir>
-    <ThunderstoreDir Condition="'$(ThunderstoreDir)' == ''">$(AppData)\Thunderstore Mod Manager\DataFolder\REPO\profiles\(Profile With the mods)\BepInEx</ThunderstoreDir>
+    <BepInExDir Condition="'$(BepInExDir)' == ''">$(AppData)\r2modmanPlus-local\REPO\profiles\New\BepInEx</BepInExDir>
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- BepInEx Core -->
     <Reference Include="BepInEx">
-      <HintPath>$(ThunderstoreDir)\core\BepInEx.dll</HintPath>
+      <HintPath>$(BepInExDir)\core\BepInEx.dll</HintPath>
       <Private>false</Private>
     </Reference>
 
     <Reference Include="0Harmony">
-      <HintPath>$(ThunderstoreDir)\core\0Harmony.dll</HintPath>
+      <HintPath>$(BepInExDir)\core\0Harmony.dll</HintPath>
       <Private>false</Private>
     </Reference>
 
-    <!-- Game Assemblies -->
     <Reference Include="Assembly-CSharp">
       <HintPath>$(GameDir)\REPO_Data\Managed\Assembly-CSharp.dll</HintPath>
       <Private>false</Private>
     </Reference>
 
-    <!-- Unity Modules -->
     <Reference Include="UnityEngine">
       <HintPath>$(GameDir)\REPO_Data\Managed\UnityEngine.dll</HintPath>
       <Private>false</Private>
@@ -66,17 +61,31 @@
       <Private>false</Private>
     </Reference>
 
+    <Reference Include="Unity.TextMeshPro">
+      <HintPath>$(GameDir)\REPO_Data\Managed\Unity.TextMeshPro.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+
+    <Reference Include="UnityEngine.UI">
+      <HintPath>$(GameDir)\REPO_Data\Managed\UnityEngine.UI.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+
     <Reference Include="UnityEngine.InputLegacyModule">
       <HintPath>$(GameDir)\REPO_Data\Managed\UnityEngine.InputLegacyModule.dll</HintPath>
       <Private>false</Private>
     </Reference>
 
-    <Reference Include="UnityEngine.ParticleSystemModule">
-      <HintPath>$(GameDir)\REPO_Data\Managed\UnityEngine.ParticleSystemModule.dll</HintPath>
+    <Reference Include="GenshinImpactOverhaulRepo">
+      <HintPath>$(BepInExDir)\plugins\GoblinKingShmee-GenshinImpactOverhaul_REPO\GenshinImpactOverhaulRepo.dll</HintPath>
       <Private>false</Private>
     </Reference>
 
-    <!-- Networking & Steamworks -->
+    <Reference Include="JigglePhysicsPlugin">
+      <HintPath>$(BepInExDir)\plugins\GoblinKingShmee-GenshinImpactOverhaul_REPO\JigglePhysicsPlugin.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+
     <Reference Include="PhotonUnityNetworking">
       <HintPath>$(GameDir)\REPO_Data\Managed\PhotonUnityNetworking.dll</HintPath>
       <Private>false</Private>
@@ -87,35 +96,20 @@
       <Private>false</Private>
     </Reference>
 
+    <Reference Include="MenuLib">
+      <HintPath>$(BepInExDir)\plugins\REPOModding-MenuLib\MenuLib.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+
+    <Reference Include="UnityEngine.ParticleSystemModule">
+      <HintPath>$(GameDir)\REPO_Data\Managed\UnityEngine.ParticleSystemModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+
     <Reference Include="Photon3Unity3D">
       <HintPath>$(GameDir)\REPO_Data\Managed\Photon3Unity3D.dll</HintPath>
       <Private>false</Private>
     </Reference>
 
-    <Reference Include="Facepunch.Steamworks.Win64">
-      <HintPath>$(GameDir)\REPO_Data\Managed\Facepunch.Steamworks.Win64.dll</HintPath>
-      <Private>false</Private>
-    </Reference>
-
-    <!-- Dependencies from Plugins -->
-    <Reference Include="GenshinImpactOverhaulRepo">
-      <HintPath>$(ThunderstoreDir)\plugins\GoblinKingShmee-GenshinImpactOverhaul_REPO\GenshinImpactOverhaulRepo.dll</HintPath>
-      <Private>false</Private>
-    </Reference>
-
-    <Reference Include="JigglePhysicsPlugin">
-      <HintPath>$(ThunderstoreDir)\plugins\GoblinKingShmee-GenshinImpactOverhaul_REPO\JigglePhysicsPlugin.dll</HintPath>
-      <Private>false</Private>
-    </Reference>
-
-    <Reference Include="MenuLib">
-      <HintPath>$(ThunderstoreDir)\plugins\nickklmao-MenuLib\MenuLib.dll</HintPath>
-      <Private>false</Private>
-    </Reference>
-
-    <Reference Include="RepoSteamNetworking">
-      <HintPath>$(ThunderstoreDir)\plugins\Rune580-REPO_SteamNetworking_Lib\RepoSteamNetworking\RepoSteamNetworking.dll</HintPath>
-      <Private>false</Private>
-    </Reference>
   </ItemGroup>
 </Project>

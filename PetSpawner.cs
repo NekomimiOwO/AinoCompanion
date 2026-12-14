@@ -2,12 +2,10 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Reflection;
+using ExitGames.Client.Photon;
 using HarmonyLib;
 using Photon.Pun;
 using Photon.Realtime;
-using RepoSteamNetworking.API;
-using RepoSteamNetworking.Networking;
-using Steamworks;
 using UnityEngine;
 using UnityEngine.AI;
 using UnityEngine.Events;
@@ -16,119 +14,132 @@ using Object = UnityEngine.Object;
 
 namespace ElsaPetMod
 {
-    public class PetSpawner : MonoBehaviour
+    public class PetSpawner : MonoBehaviourPunCallbacks, IOnEventCallback
     {
         public static bool isSpawning;
         private static PetSpawner instance;
-        private static bool eventSpawnInProgress;
+        private static Scene spawningScene;
+        private Coroutine pendingSpawn;
+        private Coroutine syncRequest;
+        private Scene syncScene;
 
         public static void Initialize()
         {
-            isSpawning = false;
-            eventSpawnInProgress = false;
-
+            Scene scene = SceneManager.GetActiveScene();
+            if (spawningScene != scene)
+            {
+                spawningScene = scene;
+                isSpawning = false;
+            }
             if (instance != null) return;
 
             GameObject spawnerObject = new GameObject("AiChan_PetSpawner_Net");
             Object.DontDestroyOnLoad(spawnerObject);
             instance = spawnerObject.AddComponent<PetSpawner>();
 
-            Plugin.Log.LogInfo("[AiNet] PetSpawner initialized via Steamworks.");
+            Plugin.Log.LogInfo("[AiNet] PetSpawner initialized via Photon.");
         }
 
         private static bool IsOnlineMaster()
         {
-            return PhotonNetwork.IsConnectedAndReady && PhotonNetwork.InRoom && !PhotonNetwork.OfflineMode && PhotonNetwork.IsMasterClient;
+            return PetPhotonNetwork.InOnlineRoom && PhotonNetwork.IsMasterClient;
         }
 
-        private void OnEnable()
+        internal static void RequestSync()
         {
-            RepoSteamNetwork.AddCallback<PetRequestSyncPacket>(OnRequestSync);
-            RepoSteamNetwork.AddCallback<PetSpawnPacket>(OnSpawnPacket);
+            Scene scene = SceneManager.GetActiveScene();
+            if (instance.syncRequest != null)
+            {
+                if (instance.syncScene == scene) return;
+                instance.StopCoroutine(instance.syncRequest);
+            }
+            if (instance.pendingSpawn != null)
+            {
+                instance.StopCoroutine(instance.pendingSpawn);
+                instance.pendingSpawn = null;
+            }
+            instance.syncScene = scene;
+            instance.syncRequest = instance.StartCoroutine(instance.RequestSyncUntilSpawned(scene));
         }
 
-        private void OnDisable()
+        private IEnumerator RequestSyncUntilSpawned(Scene scene)
         {
-            RepoSteamNetwork.RemoveCallback<PetRequestSyncPacket>(OnRequestSync);
-            RepoSteamNetwork.RemoveCallback<PetSpawnPacket>(OnSpawnPacket);
+            // The host may still be generating the map when this client enters.
+            yield return null;
+            var interval = new WaitForSecondsRealtime(2f);
+            float timeout = Time.realtimeSinceStartup + 35f;
+            while (Time.realtimeSinceStartup < timeout && SceneManager.GetActiveScene() == scene &&
+                PetPhotonNetwork.InOnlineRoom && !PhotonNetwork.IsMasterClient &&
+                Object.FindAnyObjectByType<PetCompanionController>(FindObjectsInactive.Include) == null)
+            {
+                PetPhotonNetwork.SendToHost(PetMessage.RequestSync);
+                yield return interval;
+            }
+            syncRequest = null;
         }
 
         private void OnDestroy()
         {
-            eventSpawnInProgress = false;
             if (instance == this) instance = null;
         }
 
-        private void OnRequestSync(PetRequestSyncPacket packet)
+        public void OnEvent(EventData photonEvent)
         {
-            if (!PhotonNetwork.IsMasterClient) return;
-
-            PetCompanionController pet = Object.FindObjectOfType<PetCompanionController>(true);
-            if (pet != null)
+            if (!PetPhotonNetwork.TryRead(photonEvent, out PetMessage message, out object[] data))
+                return;
+            if (message == PetMessage.RequestSync && data.Length == 0 && PhotonNetwork.IsMasterClient)
             {
-                PhotonView pv = pet.GetComponent<PhotonView>();
-                if (pv != null)
+                PetCompanionController pet = Object.FindAnyObjectByType<PetCompanionController>();
+                if (pet != null && pet.TryGetComponent(out PhotonView view) && view.ViewID > 0)
                 {
-                    var spawnPacket = new PetSpawnPacket
-                    {
-                        Position = pet.transform.position,
-                        ContextName = "Sync",
-                        AllocatedViewID = pv.ViewID
-                    };
-
-                    spawnPacket.Header.Target = packet.Header.Sender;
-                    RepoSteamNetwork.SendPacket(spawnPacket, NetworkDestination.PacketTarget);
+                    Vector3 position = pet.transform.position;
+                    PetPhotonNetwork.SendToActor(photonEvent.Sender, PetMessage.Spawn, view.ViewID,
+                        IsShopContext() ? "Shop" : "Level", position.x, position.y, position.z);
                 }
+                return;
             }
-        }
-
-        private void OnSpawnPacket(PetSpawnPacket packet)
-        {
-            if (Object.FindObjectOfType<PetCompanionController>(true) != null) return;
-            if (PhotonNetwork.GetPhotonView(packet.AllocatedViewID) != null) return;
-
-            Plugin.Log.LogInfo($"[AiNet] Spawn event received from the Steam network. Context: {packet.ContextName} | ViewID: {packet.AllocatedViewID}");
-
-            if (eventSpawnInProgress) return;
-            eventSpawnInProgress = true;
-            StartCoroutine(BuildPetWhenLevelIsReady(packet.Position, packet.ContextName, packet.AllocatedViewID));
+            if (message != PetMessage.Spawn || PhotonNetwork.IsMasterClient ||
+                photonEvent.Sender != PhotonNetwork.MasterClient?.ActorNumber ||
+                data is not [int viewId, string contextName, float x, float y, float z] ||
+                viewId <= 0 || !PetSnapshot.ValidPosition(x, y, z) || (contextName != "Level" && contextName != "Shop") ||
+                pendingSpawn != null || PhotonNetwork.GetPhotonView(viewId) != null ||
+                Object.FindAnyObjectByType<PetCompanionController>(FindObjectsInactive.Include) != null)
+            {
+                return;
+            }
+            pendingSpawn = StartCoroutine(BuildPetWhenLevelIsReady(new Vector3(x, y, z), contextName, viewId));
         }
 
         private IEnumerator BuildPetWhenLevelIsReady(Vector3 position, string contextName, int allocatedViewID)
         {
             try
             {
-                float timeout = Time.time + 15f;
-                bool isShopSpawn = !string.IsNullOrEmpty(contextName) && contextName.IndexOf("shop", StringComparison.OrdinalIgnoreCase) >= 0;
+                Scene scene = SceneManager.GetActiveScene();
+                float timeout = Time.realtimeSinceStartup + 15f;
+                bool isShopSpawn = contextName == "Shop";
+                var interval = new WaitForSecondsRealtime(0.25f);
 
-                while (Time.time < timeout)
+                // Yield before building so pendingSpawn remains valid until this coroutine ends.
+                yield return null;
+                while (Time.realtimeSinceStartup < timeout && SceneManager.GetActiveScene() == scene &&
+                    PetPhotonNetwork.InOnlineRoom && !PhotonNetwork.IsMasterClient)
                 {
-                    if (isShopSpawn)
-                    {
-                        if (IsShopContext() && SemiFunc.PlayerAvatarLocal() != null && NavMesh.SamplePosition(SemiFunc.PlayerAvatarLocal().transform.position, out _, 15f, NavMesh.AllAreas)) break;
-                    }
-                    else
-                    {
-                        if (LevelGenerator.Instance != null && LevelGenerator.Instance.Generated && SemiFunc.RunIsLevel()) break;
-                    }
-                    yield return new WaitForSeconds(0.25f);
-                }
-
-                if (Object.FindObjectOfType<PetCompanionController>(true) == null)
-                {
-                    try
+                    PlayerAvatar player = SemiFunc.PlayerAvatarLocal();
+                    bool ready = isShopSpawn
+                        ? IsShopContext() && player != null &&
+                          NavMesh.SamplePosition(player.transform.position, out _, 15f, NavMesh.AllAreas)
+                        : LevelGenerator.Instance != null && LevelGenerator.Instance.Generated && SemiFunc.RunIsLevel();
+                    if (ready)
                     {
                         BuildPetGameObject(position, contextName, allocatedViewID);
+                        yield break;
                     }
-                    catch (Exception ex)
-                    {
-                        Plugin.Log.LogError("[AiNet] Late spawn error: " + ex);
-                    }
+                    yield return interval;
                 }
             }
             finally
             {
-                eventSpawnInProgress = false;
+                pendingSpawn = null;
             }
         }
 
@@ -210,14 +221,14 @@ namespace ElsaPetMod
                 spawnPoint.y = groundHit.point.y;
             }
 
-            bool isOnlineRoom = PhotonNetwork.IsConnectedAndReady && PhotonNetwork.InRoom && !PhotonNetwork.OfflineMode;
+            bool isOnlineRoom = PetPhotonNetwork.InOnlineRoom;
 
             if (!isOnlineRoom)
             {
                 return BuildPetGameObject(spawnPoint, contextName, 0) != null;
             }
 
-            if (!IsOnlineMaster() || eventSpawnInProgress) return false;
+            if (!IsOnlineMaster()) return false;
 
             GameObject pet = BuildPetGameObject(spawnPoint, contextName, 0);
             if (pet == null) return false;
@@ -229,13 +240,8 @@ namespace ElsaPetMod
                 return false;
             }
 
-            var packet = new PetSpawnPacket
-            {
-                Position = spawnPoint,
-                ContextName = contextName ?? "Network",
-                AllocatedViewID = view.ViewID
-            };
-            RepoSteamNetwork.SendPacket(packet, NetworkDestination.EveryoneExcludingSender);
+            Vector3 position = pet.transform.position;
+            PetPhotonNetwork.SendToOthers(PetMessage.Spawn, view.ViewID, contextName, position.x, position.y, position.z);
 
             return true;
         }
@@ -254,8 +260,7 @@ namespace ElsaPetMod
             petRoot.transform.position = position;
 
             PhotonView view = petRoot.AddComponent<PhotonView>();
-            PhotonTransformView transformView = petRoot.AddComponent<PhotonTransformView>();
-            view.ObservedComponents = new List<Component> { transformView };
+            view.Synchronization = ViewSynchronization.Off;
 
             // A CURA DO HOST CEGO: Permite que o Client assuma a física nativa ao pegar
             view.OwnershipTransfer = OwnershipOption.Takeover;
@@ -294,6 +299,11 @@ namespace ElsaPetMod
             body.interpolation = RigidbodyInterpolation.None;
 
             body.excludeLayers = LayerMask.GetMask("Player", "PlayerOnlyCollision");
+
+            // PhysGrabObject expects this component even though Ai-Chan sends its own snapshots.
+            PhotonTransformView transformView = petRoot.AddComponent<PhotonTransformView>();
+            transformView.enabled = false;
+            transformView.receivedRigidbodyKinematic = true;
 
             CapsuleCollider capsule = petRoot.AddComponent<CapsuleCollider>();
             capsule.radius = 0.30f;
@@ -595,17 +605,17 @@ namespace ElsaPetMod
     {
         private static void Postfix(LevelGenerator __instance)
         {
-            if (__instance == null || !Plugin.IsPetAlive) return;
+            if (__instance == null || !Plugin.IsPetAlive || SemiFunc.RunIsShop()) return;
 
             string sceneName = SceneManager.GetActiveScene().name.ToLowerInvariant();
             if (sceneName.Contains("menu") || sceneName.Contains("title") || sceneName.Contains("start") || sceneName.Contains("lobby")) return;
 
-            bool onlineRoom = PhotonNetwork.IsConnectedAndReady && PhotonNetwork.InRoom && !PhotonNetwork.OfflineMode;
+            bool onlineRoom = PetPhotonNetwork.InOnlineRoom;
 
             if (onlineRoom && !PhotonNetwork.IsMasterClient)
             {
                 PetSpawner.Initialize();
-                RepoSteamNetwork.SendPacket(new PetRequestSyncPacket(), NetworkDestination.HostOnly);
+                PetSpawner.RequestSync();
                 return;
             }
 
@@ -647,26 +657,19 @@ namespace ElsaPetMod
         }
     }
 
-    [HarmonyPatch(typeof(ExtractionPoint), "Start")]
+    [HarmonyPatch(typeof(ExtractionPoint), "ShopSetup")]
     internal static class PatchShopSpawnAiChan
     {
-        private static void Postfix(ExtractionPoint __instance)
+        private static void Postfix(ExtractionPoint __instance, bool ___isShop)
         {
-            if (__instance == null || !Plugin.IsPetAlive) return;
+            if (__instance == null || !Plugin.IsPetAlive || !___isShop) return;
 
-            string sceneName = SceneManager.GetActiveScene().name.ToLowerInvariant();
-            if (sceneName.Contains("menu") || sceneName.Contains("title") || sceneName.Contains("start") || sceneName.Contains("lobby")) return;
-
-            FieldInfo field = AccessTools.Field(typeof(ExtractionPoint), "isShop");
-            bool isShop = sceneName.Contains("shop") || (field != null && field.GetValue(__instance) is bool value && value);
-            if (!isShop) return;
-
-            bool onlineRoom = PhotonNetwork.IsConnectedAndReady && PhotonNetwork.InRoom && !PhotonNetwork.OfflineMode;
+            bool onlineRoom = PetPhotonNetwork.InOnlineRoom;
 
             if (onlineRoom && !PhotonNetwork.IsMasterClient)
             {
                 PetSpawner.Initialize();
-                RepoSteamNetwork.SendPacket(new PetRequestSyncPacket(), NetworkDestination.HostOnly);
+                PetSpawner.RequestSync();
                 return;
             }
 

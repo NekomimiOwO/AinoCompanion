@@ -1,8 +1,6 @@
 using System.Reflection;
 using HarmonyLib;
 using Photon.Pun;
-using RepoSteamNetworking.API;
-using RepoSteamNetworking.Networking;
 using UnityEngine;
 
 namespace ElsaPetMod
@@ -171,10 +169,7 @@ namespace ElsaPetMod
                     if (PhotonNetwork.InRoom &&
                         !PhotonNetwork.IsMasterClient)
                     {
-                        RepoSteamNetwork.SendPacket(
-                            new PetSwitchOwnerPacket(),
-                            NetworkDestination.HostOnly
-                        );
+                        PetPhotonNetwork.SendToHost(PetMessage.SwitchOwner, GetComponent<PhotonView>().ViewID);
                     }
                     else
                     {

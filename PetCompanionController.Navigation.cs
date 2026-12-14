@@ -6,8 +6,6 @@ using Photon.Pun;
 using UnityEngine;
 using UnityEngine.AI;
 using Random = UnityEngine.Random;
-using RepoSteamNetworking.API;
-using RepoSteamNetworking.Networking;
 
 namespace ElsaPetMod
 {
@@ -617,10 +615,9 @@ namespace ElsaPetMod
         {
             // A CURA DO F5 NO CLIENT:
             // Se quem apertou a tecla F5 for o Client, ele não tenta mudar sozinho.
-            // Ele manda um pacote silencioso pela Steam ordenando que o Host faça a troca!
             if (PhotonNetwork.InRoom && !PhotonNetwork.OfflineMode && !PhotonNetwork.IsMasterClient)
             {
-                RepoSteamNetwork.SendPacket(new PetSwitchOwnerPacket(), NetworkDestination.HostOnly);
+                PetPhotonNetwork.SendToHost(PetMessage.SwitchOwner, GetComponent<PhotonView>().ViewID);
                 return;
             }
 

@@ -1,7 +1,5 @@
 using System.Reflection;
 using Photon.Pun;
-using RepoSteamNetworking.API;
-using RepoSteamNetworking.Networking;
 using UnityEngine;
 
 namespace ElsaPetMod
@@ -103,8 +101,7 @@ namespace ElsaPetMod
 
             if (PhotonNetwork.InRoom)
             {
-                var packet = new PetSyncPettingPacket { PetViewID = GetComponent<PhotonView>().ViewID };
-                RepoSteamNetwork.SendPacket(packet, NetworkDestination.EveryoneExcludingSender);
+                PetPhotonNetwork.SendToOthers(PetMessage.Petting, GetComponent<PhotonView>().ViewID);
             }
         }
 

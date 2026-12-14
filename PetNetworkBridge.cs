@@ -1,28 +1,23 @@
-using System;
+using System.Collections;
+using ExitGames.Client.Photon;
 using Photon.Pun;
-using RepoSteamNetworking.API;
-using RepoSteamNetworking.Networking;
+using Photon.Realtime;
 using UnityEngine;
 
 namespace ElsaPetMod
 {
-    public sealed class PetNetworkBridge : MonoBehaviourPunCallbacks
+    public sealed class PetNetworkBridge : MonoBehaviourPunCallbacks, IOnEventCallback
     {
         private const float RemoteMovingTimeout = 0.08f;
-        private const float SnapDistance = 3.0f;
         private const float PositionThresholdSqr = 0.000025f;
 
-        private bool receivedFirstState;
+        private readonly NetworkInterpolation playback = new();
+        private readonly SnapshotCadence cadence = new();
 
         private PetCompanionController controller;
-        private PhotonTransformView ptv;
         private Rigidbody rb;
 
-        private int sendSequence;
-
-        private Vector3 networkPosition;
-        private Quaternion networkRotation;
-        private int lastReceivedSequence = -1;
+        private int? lastCarryStamp;
 
         private Vector3 lastPos;
         private float remoteMoveTimer;
@@ -32,255 +27,143 @@ namespace ElsaPetMod
         private void Awake()
         {
             controller = GetComponent<PetCompanionController>();
-            ptv = GetComponent<PhotonTransformView>();
             rb = GetComponent<Rigidbody>();
 
             lastPos = transform.position;
-            networkPosition = transform.position;
-            networkRotation = transform.rotation;
         }
 
-        public override void OnEnable()
+        public void OnEvent(EventData photonEvent)
         {
-            base.OnEnable();
-
-            RepoSteamNetwork.AddCallback<PetStatePacket>(OnStatePacketReceived);
-            RepoSteamNetwork.AddCallback<PetGiveItemPacket>(OnGiveItemPacketReceived);
-            RepoSteamNetwork.AddCallback<PetCarryPlayerPacket>(OnCarryPlayerPacketReceived);
-            RepoSteamNetwork.AddCallback<PetSyncCarryPacket>(OnSyncCarryPacketReceived);
-            RepoSteamNetwork.AddCallback<PetSyncPettingPacket>(OnSyncPettingPacketReceived);
-            RepoSteamNetwork.AddCallback<PetSwitchOwnerPacket>(OnSwitchOwnerPacketReceived);
-            RepoSteamNetwork.AddCallback<PetExplodePacket>(OnExplodePacketReceived);
-            RepoSteamNetwork.AddCallback<PetClientPreferencesPacket>(OnClientPreferencesReceived);
-        }
-
-        public override void OnDisable()
-        {
-            RepoSteamNetwork.RemoveCallback<PetStatePacket>(OnStatePacketReceived);
-            RepoSteamNetwork.RemoveCallback<PetGiveItemPacket>(OnGiveItemPacketReceived);
-            RepoSteamNetwork.RemoveCallback<PetCarryPlayerPacket>(OnCarryPlayerPacketReceived);
-            RepoSteamNetwork.RemoveCallback<PetSyncCarryPacket>(OnSyncCarryPacketReceived);
-            RepoSteamNetwork.RemoveCallback<PetSyncPettingPacket>(OnSyncPettingPacketReceived);
-            RepoSteamNetwork.RemoveCallback<PetSwitchOwnerPacket>(OnSwitchOwnerPacketReceived);
-            RepoSteamNetwork.RemoveCallback<PetExplodePacket>(OnExplodePacketReceived);
-            RepoSteamNetwork.RemoveCallback<PetClientPreferencesPacket>(OnClientPreferencesReceived);
-
-            base.OnDisable();
-        }
-
-        private void OnClientPreferencesReceived(PetClientPreferencesPacket packet)
-        {
-            if (PhotonNetwork.IsMasterClient && controller != null)
+            if (controller == null || photonView == null || photonView.ViewID <= 0) return;
+            if (PetPhotonNetwork.TryReadSnapshot(photonEvent, photonView.ViewID, out var frame))
             {
-                controller.clientFollowDistances[packet.PlayerViewID] = packet.FollowDistance;
-                controller.clientStoppingDistances[packet.PlayerViewID] = packet.StoppingDistance;
-
-                if (PetSettings.EnableStateTransitionLogs != null && PetSettings.EnableStateTransitionLogs.Value)
-                {
-                    Plugin.Log.LogInfo($"[AiNet] Client preferences received -> PlayerViewID: {packet.PlayerViewID} | Follow: {packet.FollowDistance}m | Stop: {packet.StoppingDistance}m");
-                }
-            }
-        }
-
-        private bool IsPacketForThisPet(int petViewId)
-        {
-            return photonView != null &&
-                   photonView.ViewID > 0 &&
-                   photonView.ViewID == petViewId;
-        }
-
-        private void OnSwitchOwnerPacketReceived(PetSwitchOwnerPacket packet)
-        {
-            if (!PhotonNetwork.IsMasterClient || controller == null)
+                ApplyState(frame);
                 return;
-
-            controller.ManualSwitchOwner();
-        }
-
-        private void OnGiveItemPacketReceived(PetGiveItemPacket packet)
-        {
-            if (!PhotonNetwork.IsMasterClient ||
-                controller == null ||
-                !IsPacketForThisPet(packet.PetViewID))
+            }
+            if (!PetPhotonNetwork.TryRead(photonEvent, out PetMessage message, out object[] data) ||
+                data.Length == 0 || data[0] is not int petViewId || petViewId != photonView.ViewID)
             {
                 return;
             }
-
-            PhotonView itemView = PhotonView.Find(packet.ItemViewID);
-            PhysGrabObject item = itemView != null
-                ? itemView.GetComponent<PhysGrabObject>()
-                : null;
-
-            if (item != null)
-                controller.TryGiveItem(item);
+            bool isHost = PhotonNetwork.IsMasterClient;
+            bool fromHost = photonEvent.Sender == PhotonNetwork.MasterClient?.ActorNumber;
+            switch (message)
+            {
+                case PetMessage.GiveItem when isHost && data is [_, int itemId] && itemId > 0 && itemId != petViewId:
+                    if (PhotonView.Find(itemId) is PhotonView itemView &&
+                        itemView.TryGetComponent(out PhysGrabObject item))
+                        controller.TryGiveItem(item);
+                    break;
+                case PetMessage.CarryPlayer when isHost && data is [_, int playerId] && playerId > 0:
+                    if (PhotonView.Find(playerId) is PhotonView playerView &&
+                        playerView.TryGetComponent(out PlayerAvatar targetPlayer))
+                        controller.TryCarryPlayer(targetPlayer);
+                    break;
+                case PetMessage.SyncCarry when fromHost && !isHost &&
+                    data is [_, int stamp, int targetId, bool isPlayer, bool inheritScale] &&
+                    targetId >= 0 && targetId != petViewId && !(isPlayer && inheritScale) &&
+                    (targetId > 0 || (!isPlayer && !inheritScale)):
+                    ApplyCarry(stamp, targetId, isPlayer, inheritScale);
+                    break;
+                case PetMessage.Petting when data is [_]:
+                    controller.PetFromNetwork();
+                    break;
+                case PetMessage.SwitchOwner when isHost && data is [_] && controller.owner != null &&
+                    controller.owner.photonView != null &&
+                    controller.owner.photonView.ControllerActorNr == photonEvent.Sender:
+                    controller.ManualSwitchOwner();
+                    break;
+                case PetMessage.Explode when fromHost && !isHost && data is [_, float delay] &&
+                    delay >= -1f && delay <= 30f:
+                    controller.StartExplodeCountdown(delay, true);
+                    break;
+                case PetMessage.Preferences when isHost &&
+                    data is [_, int playerId, float followDistance, float stoppingDistance]:
+                    ApplyClientPreferences(photonEvent.Sender, playerId, followDistance, stoppingDistance);
+                    break;
+            }
         }
 
-        private void OnCarryPlayerPacketReceived(PetCarryPlayerPacket packet)
+        public override void OnMasterClientSwitched(Player newMasterClient)
         {
-            if (!PhotonNetwork.IsMasterClient ||
-                controller == null ||
-                !IsPacketForThisPet(packet.PetViewID))
+            playback.Reset();
+            cadence.Reset();
+            lastCarryStamp = null;
+        }
+
+        private void ApplyClientPreferences(int sender, int playerId, float followDistance, float stoppingDistance)
+        {
+            PhotonView playerView = PhotonView.Find(playerId);
+            if (playerView == null || playerView.OwnerActorNr != sender ||
+                !playerView.TryGetComponent(out PlayerAvatar _) ||
+                !(followDistance >= 0.5f && followDistance <= 10f && stoppingDistance >= 0.1f && stoppingDistance <= 10f))
             {
                 return;
             }
-
-            PhotonView playerView = PhotonView.Find(packet.PlayerViewID);
-            PlayerAvatar targetPlayer = playerView != null
-                ? playerView.GetComponent<PlayerAvatar>()
-                : null;
-
-            if (targetPlayer != null)
-                controller.TryCarryPlayer(targetPlayer);
-        }
-
-        private void OnSyncCarryPacketReceived(PetSyncCarryPacket packet)
-        {
-            if (controller == null || !IsPacketForThisPet(packet.PetViewID))
-                return;
-
-            controller.NetworkSyncCarry(
-                packet.TargetViewID,
-                packet.IsPlayer,
-                packet.IsPickingUp,
-                packet.InheritScale);
-        }
-
-        private void OnSyncPettingPacketReceived(PetSyncPettingPacket packet)
-        {
-            if (controller == null || !IsPacketForThisPet(packet.PetViewID))
-                return;
-
-            controller.PetFromNetwork();
-        }
-
-        private void OnExplodePacketReceived(PetExplodePacket packet)
-        {
-            if (controller == null || !IsPacketForThisPet(packet.PetViewID))
-                return;
-
-            controller.StartExplodeCountdown(packet.Delay, true);
+            controller.clientFollowDistances[playerId] = followDistance;
+            controller.clientStoppingDistances[playerId] = stoppingDistance;
         }
 
         private void Start()
         {
-            if (PhotonNetwork.InRoom && !PhotonNetwork.OfflineMode && !PhotonNetwork.IsMasterClient)
+            if (IsRemotePet())
             {
                 StartCoroutine(SendPreferencesRoutine());
             }
         }
 
-        private System.Collections.IEnumerator SendPreferencesRoutine()
+        private IEnumerator SendPreferencesRoutine()
         {
-            // Aguarda pacientemente até o corpo do jogador existir na sala
-            while (SemiFunc.PlayerAvatarLocal() == null || SemiFunc.PlayerAvatarLocal().photonView == null)
+            while (IsRemotePet())
             {
-                yield return new UnityEngine.WaitForSeconds(0.5f);
-            }
-
-            PlayerAvatar localPlayer = SemiFunc.PlayerAvatarLocal();
-
-            var packet = new PetClientPreferencesPacket
-            {
-                PlayerViewID = localPlayer.photonView.ViewID,
-                FollowDistance = PetSettings.FollowDistance != null ? PetSettings.FollowDistance.Value : 2.0f,
-                StoppingDistance = PetSettings.FollowStoppingDistance != null ? PetSettings.FollowStoppingDistance.Value : 2.0f
-            };
-
-            RepoSteamNetwork.SendPacket(packet, NetworkDestination.HostOnly);
-
-            if (PetSettings.EnableStateTransitionLogs != null && PetSettings.EnableStateTransitionLogs.Value)
-            {
-                Plugin.Log.LogInfo($"[AiNet] Client preferences successfully sent to Host -> Follow: {packet.FollowDistance}m | Stop: {packet.StoppingDistance}m");
+                PhotonView localView = SemiFunc.PlayerAvatarLocal()?.photonView;
+                if (localView != null && localView.ViewID > 0)
+                {
+                    PetPhotonNetwork.SendToHost(PetMessage.Preferences, photonView.ViewID, localView.ViewID,
+                        PetSettings.FollowDistance?.Value ?? 2f, PetSettings.FollowStoppingDistance?.Value ?? 2f);
+                    yield break;
+                }
+                yield return new WaitForSeconds(0.5f);
             }
         }
 
-
-        private void OnStatePacketReceived(PetStatePacket packet)
+        private void ApplyCarry(int stamp, int targetId, bool isPlayer, bool inheritScale)
         {
-            if (!IsPacketForThisPet(packet.PetViewID))
-                return;
+            // A late snapshot cannot undo a reliable drop. A late pickup cannot undo a newer snapshot.
+            if (lastCarryStamp.HasValue && !PetSnapshot.IsNewer(stamp, lastCarryStamp.Value)) return;
+            lastCarryStamp = stamp;
+            controller.NetworkSyncCarry(targetId, isPlayer, inheritScale);
+        }
 
-            if (!PhotonNetwork.IsMasterClient)
-            {
-                PetNetworkProfiler.RecordReceive(PetNetworkProfiler.EstimatedStatePacketSize);
-            }
-
-            if (PhotonNetwork.IsMasterClient)
-                return;
-
-            if (lastReceivedSequence >= 0 && !IsSequenceNewer(packet.Sequence, lastReceivedSequence))
-                return;
-
-            lastReceivedSequence = packet.Sequence;
-            networkPosition = packet.Position;
-            networkRotation = packet.Rotation;
-
-            if (controller == null)
-                return;
-
-            if (packet.OwnerViewID > 0)
-            {
-                PhotonView ownerView = PhotonView.Find(packet.OwnerViewID);
-                if (ownerView != null)
-                {
-                    PlayerAvatar syncedOwner = ownerView.GetComponent<PlayerAvatar>();
-                    if (syncedOwner != null && controller.owner != syncedOwner)
-                    {
-                        controller.owner = syncedOwner;
-                    }
-                }
-            }
-            else
+        private void ApplyState(PetSnapshot frame)
+        {
+            if (!playback.Receive(transform, frame)) return;
+            if (frame.OwnerId == 0)
             {
                 controller.owner = null;
             }
-
-            if (Enum.IsDefined(typeof(PetCompanionController.PetState), packet.StateIndex) && !controller.IsRecovering)
+            else if (controller.owner == null || controller.owner.photonView == null ||
+                     controller.owner.photonView.ViewID != frame.OwnerId)
             {
-                controller.state = (PetCompanionController.PetState)packet.StateIndex;
+                PhotonView view = PhotonView.Find(frame.OwnerId);
+                if (view != null && view.TryGetComponent(out PlayerAvatar owner))
+                    controller.owner = owner;
+                else
+                    PetPhotonNetwork.Anomaly("Owner PhotonView unavailable. Will retry on the next snapshot.");
             }
 
-            // O cliente pode ter spawnado no ponto do chão/local NavMesh.
-            // O primeiro estado do host precisa prevalecer imediatamente, inclusive no eixo Y.
-            if (!receivedFirstState)
-            {
-                receivedFirstState = true;
-                controller.SnapNetworkInterpolation(
-                    packet.Position,
-                    packet.Rotation
-                );
-            }
-            else
-            {
-                controller.NetworkSyncTransform(
-                    packet.Position,
-                    packet.Rotation
-                );
-            }
-        }
-
-        private static bool IsSequenceNewer(int sequence, int previous)
-        {
-            return sequence != previous &&
-                   (sequence - previous > 0);
+            if (!controller.IsRecovering) controller.state = frame.State;
+            ApplyCarry(frame.Stamp, frame.TargetId, frame.IsPlayer, frame.InheritScale);
         }
 
         private bool IsRemotePet()
         {
-            return PhotonNetwork.InRoom &&
-                   !PhotonNetwork.OfflineMode &&
-                   !PhotonNetwork.IsMasterClient;
+            return PetPhotonNetwork.InOnlineRoom && !PhotonNetwork.IsMasterClient;
         }
         private void Update()
         {
             if (IsRemotePet())
             {
-                // PhotonTransformView continua amordaçado para não brigar com a Steam
-                if (ptv != null && ptv.enabled)
-                {
-                    ptv.enabled = false;
-                }
-
                 if (controller != null && controller.agent != null && controller.agent.enabled)
                 {
                     controller.agent.enabled = false;
@@ -296,10 +179,10 @@ namespace ElsaPetMod
 
                 // A INTERPOLAÇÃO NUNCA PARA:
                 // Mesmo quando a sua mão pegar a pet, é o Host quem simula ela subindo para a mão.
-                // O Client só recebe os pacotes da Steam no ar e exibe fluidamente.
+                // O cliente interpola os snapshots do host, inclusive durante o grab.
                 if (controller != null)
                 {
-                    controller.UpdateRemoteNetworkInterpolation();
+                    playback.Render(transform);
                 }
             }
 
@@ -313,50 +196,44 @@ namespace ElsaPetMod
 
             IsRemoteMoving = remoteMoveTimer > 0f;
 
-            if (!PhotonNetwork.InRoom ||
-                !PhotonNetwork.IsConnectedAndReady ||
-                !PhotonNetwork.IsMasterClient)
+            if (!PetPhotonNetwork.InOnlineRoom || !PhotonNetwork.IsMasterClient ||
+                PhotonNetwork.CurrentRoom.PlayerCount < 2)
             {
                 return;
             }
 
-            if (controller != null && controller.ShouldSendNetworkTransform())
-            {
-                SendStateSnapshot();
-            }
+            double now = Time.timeAsDouble;
+            if (controller != null && photonView != null && photonView.ViewID > 0 && cadence.Ready(now))
+                SendStateSnapshot(now);
         }
 
-        private void SendStateSnapshot()
+        private void SendStateSnapshot(double now)
         {
-            if (photonView == null ||
-                photonView.ViewID <= 0 ||
-                controller == null)
+            var frame = new PetSnapshot
             {
-                return;
-            }
-
-            sendSequence++;
-
-            int ownerId = controller.owner != null &&
-                          controller.owner.photonView != null
-                ? controller.owner.photonView.ViewID
-                : 0;
-
-            PetStatePacket packet = new PetStatePacket
-            {
-                PetViewID = photonView.ViewID,
-                OwnerViewID = ownerId,
-                StateIndex = (int)controller.state,
-                Sequence = sendSequence,
+                PetId = photonView.ViewID,
+                OwnerId = controller.owner != null && controller.owner.photonView != null
+                    ? controller.owner.photonView.ViewID : 0,
+                State = controller.state,
                 Position = transform.position,
                 Rotation = transform.rotation
             };
+            controller.FillCarry(ref frame);
+            if (!cadence.ShouldSend(now, frame)) return;
 
-            RepoSteamNetwork.SendPacket(
-                packet,
-                NetworkDestination.EveryoneExcludingSender);
-
-            PetNetworkProfiler.RecordSend(PetNetworkProfiler.EstimatedStatePacketSize);
+            frame.AtRest = cadence.IsAtRest(now, frame);
+            frame.Stamp = controller.NextNetworkStamp(frame.AtRest);
+            byte[] bytes = frame.Encode();
+            if (bytes == null)
+            {
+                PetPhotonNetwork.Anomaly("Skipped invalid outgoing movement snapshot.");
+                return;
+            }
+            if (PetPhotonNetwork.SendSnapshot(bytes))
+            {
+                cadence.Sent(now, frame);
+                PetNetworkProfiler.RecordSend(bytes.Length);
+            }
         }
     }
 }

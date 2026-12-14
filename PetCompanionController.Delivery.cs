@@ -3,8 +3,6 @@ using System.Collections.Generic;
 using System.Reflection;
 using HarmonyLib;
 using Photon.Pun;
-using RepoSteamNetworking.API;
-using RepoSteamNetworking.Networking;
 using UnityEngine;
 using UnityEngine.AI;
 
@@ -38,6 +36,8 @@ namespace ElsaPetMod
         private bool[] carriedOriginalTriggers;
         private int[] carriedOriginalLayers;
         private bool carriedWasKinematic;
+        private bool clientOriginalGravity, clientItemWasEnabled;
+        private int boundTargetId;
 
         private PlayerAvatar carriedPlayerAvatar;
         private PlayerTumble carriedTumble;
@@ -146,12 +146,7 @@ namespace ElsaPetMod
                 if (targetPV != null)
                 {
                     isDeliveryLocked = true;
-                    var packet = new PetCarryPlayerPacket
-                    {
-                        PetViewID = GetComponent<PhotonView>().ViewID,
-                        PlayerViewID = targetPV.ViewID
-                    };
-                    RepoSteamNetwork.SendPacket(packet, NetworkDestination.HostOnly);
+                    PetPhotonNetwork.SendToHost(PetMessage.CarryPlayer, GetComponent<PhotonView>().ViewID, targetPV.ViewID);
                     Invoke(nameof(UnlockDelivery), 1.0f);
                     return true;
                 }
@@ -209,19 +204,7 @@ namespace ElsaPetMod
 
             if (PhotonNetwork.InRoom && PhotonNetwork.IsMasterClient)
             {
-                PhotonView targetPV = targetPlayer.photonView;
-                if (targetPV != null)
-                {
-                    var syncPacket = new PetSyncCarryPacket
-                    {
-                        PetViewID = GetComponent<PhotonView>().ViewID,
-                        TargetViewID = targetPV.ViewID,
-                        IsPlayer = true,
-                        IsPickingUp = true,
-                        InheritScale = false
-                    };
-                    RepoSteamNetwork.SendPacket(syncPacket, NetworkDestination.EveryoneExcludingSender);
-                }
+                SendCarryChange(true);
             }
 
             return true;
@@ -231,15 +214,7 @@ namespace ElsaPetMod
         {
             if (PhotonNetwork.InRoom && PhotonNetwork.IsMasterClient && carriedPlayerAvatar != null && carriedPlayerAvatar.photonView != null)
             {
-                var syncPacket = new PetSyncCarryPacket
-                {
-                    PetViewID = GetComponent<PhotonView>().ViewID,
-                    TargetViewID = carriedPlayerAvatar.photonView.ViewID,
-                    IsPlayer = true,
-                    IsPickingUp = false,
-                    InheritScale = false
-                };
-                RepoSteamNetwork.SendPacket(syncPacket, NetworkDestination.EveryoneExcludingSender);
+                SendCarryChange(false);
             }
 
             if (carriedTumble != null)
@@ -814,12 +789,7 @@ namespace ElsaPetMod
                 if (itemPV != null && itemPV.ViewID > 0)
                 {
                     isDeliveryLocked = true;
-                    var packet = new PetGiveItemPacket
-                    {
-                        PetViewID = GetComponent<PhotonView>().ViewID,
-                        ItemViewID = itemPV.ViewID
-                    };
-                    RepoSteamNetwork.SendPacket(packet, NetworkDestination.HostOnly);
+                    PetPhotonNetwork.SendToHost(PetMessage.GiveItem, GetComponent<PhotonView>().ViewID, itemPV.ViewID);
                     Invoke(nameof(UnlockDelivery), 1.0f);
                     return true;
                 }
@@ -1038,19 +1008,7 @@ namespace ElsaPetMod
 
             if (PhotonNetwork.InRoom && PhotonNetwork.IsMasterClient)
             {
-                PhotonView pv = item.GetComponent<PhotonView>();
-                if (pv != null)
-                {
-                    var syncPacket = new PetSyncCarryPacket
-                    {
-                        PetViewID = GetComponent<PhotonView>().ViewID,
-                        TargetViewID = pv.ViewID,
-                        IsPlayer = false,
-                        IsPickingUp = true,
-                        InheritScale = carriedInheritScale
-                    };
-                    RepoSteamNetwork.SendPacket(syncPacket, NetworkDestination.EveryoneExcludingSender);
-                }
+                SendCarryChange(true);
             }
 
             return true;
@@ -1166,19 +1124,7 @@ namespace ElsaPetMod
 
             if (PhotonNetwork.InRoom && PhotonNetwork.IsMasterClient && carriedItem != null)
             {
-                PhotonView ipv = carriedItem.GetComponent<PhotonView>();
-                if (ipv != null)
-                {
-                    var syncPacket = new PetSyncCarryPacket
-                    {
-                        PetViewID = GetComponent<PhotonView>().ViewID,
-                        TargetViewID = ipv.ViewID,
-                        IsPlayer = false,
-                        IsPickingUp = false,
-                        InheritScale = wasInheritingScale
-                    };
-                    RepoSteamNetwork.SendPacket(syncPacket, NetworkDestination.EveryoneExcludingSender);
-                }
+                SendCarryChange(false);
             }
 
             PhysGrabObject item = carriedItem;
@@ -1263,36 +1209,74 @@ namespace ElsaPetMod
             carriedOriginalTriggers = null;
             carriedOriginalLayers = null;
             carriedWasKinematic = false;
+            boundTargetId = 0;
             targetCart = null;
             targetExtractionPoint = null;
             lockedApproachPoint = null;
         }
 
-        public void NetworkSyncCarry(int targetViewID, bool isPlayer, bool isPickingUp, bool inheritScale)
+        internal void FillCarry(ref PetSnapshot frame)
+        {
+            PhotonView view = carriedPlayerAvatar != null ? carriedPlayerAvatar.photonView :
+                carriedItem != null ? carriedItem.GetComponent<PhotonView>() : null;
+            if (view == null || view.ViewID <= 0) return;
+            frame.TargetId = view.ViewID;
+            frame.IsPlayer = carriedPlayerAvatar != null;
+            frame.InheritScale = !frame.IsPlayer && carriedInheritScale;
+        }
+
+        private void SendCarryChange(bool pickingUp)
+        {
+            PetSnapshot frame = default;
+            if (pickingUp) FillCarry(ref frame);
+            if (pickingUp && frame.TargetId == 0) return;
+            PetPhotonNetwork.SendToOthers(PetMessage.SyncCarry, GetComponent<PhotonView>().ViewID,
+                NextNetworkStamp(), frame.TargetId, frame.IsPlayer, frame.InheritScale);
+        }
+
+        // Repeated frames must not overwrite the original scale or collision state.
+        internal void NetworkSyncCarry(int targetId, bool isPlayer, bool inheritScale)
         {
             if (PhotonNetwork.IsMasterClient) return;
+            if (targetId > 0 && boundTargetId == targetId &&
+                (isPlayer ? carriedPlayerAvatar != null && carriedTumble != null && carriedRigidbody != null :
+                    carriedItem != null && carriedInheritScale == inheritScale && carriedItem.transform.parent == holdPoint))
+                return;
 
-            PhotonView targetPV = PhotonNetwork.GetPhotonView(targetViewID);
-            if (targetPV == null) return;
+            // A release is authoritative even when the old PhotonView has disappeared.
+            if (boundTargetId != 0 || carriedItem != null || carriedPlayerAvatar != null)
+                ClientSideDrop(carriedInheritScale);
+            if (targetId == 0) return;
 
-            if (isPickingUp)
+            PhotonView view = PhotonNetwork.GetPhotonView(targetId);
+            if (view == null || view.gameObject == gameObject)
             {
-                CreateHoldPoint();
-                if (isPlayer)
+                PetPhotonNetwork.Anomaly("Carry target PhotonView unavailable. Will retry on the next snapshot.");
+                return;
+            }
+
+            if (isPlayer)
+            {
+                PlayerAvatar player = view.GetComponent<PlayerAvatar>();
+                PlayerTumble tumble = GetPlayerTumble(player);
+                Rigidbody body = GetTumbleRigidbody(tumble);
+                if (player == null || tumble == null || body == null)
                 {
-                    PlayerAvatar p = targetPV.GetComponent<PlayerAvatar>();
-                    if (p != null) ClientSidePickUpPlayer(p);
+                    PetPhotonNetwork.Anomaly("Carried player is not ready yet.");
+                    return;
                 }
-                else
-                {
-                    PhysGrabObject item = targetPV.GetComponent<PhysGrabObject>();
-                    if (item != null) ClientSidePickUpItem(item, inheritScale);
-                }
+                ClientSidePickUpPlayer(player, tumble, body);
             }
             else
             {
-                ClientSideDrop(inheritScale);
+                if (!view.TryGetComponent(out PhysGrabObject item) || transform.IsChildOf(item.transform))
+                {
+                    PetPhotonNetwork.Anomaly("Invalid carried item.");
+                    return;
+                }
+                ClientSidePickUpItem(item, inheritScale);
             }
+            boundTargetId = targetId;
         }
 
         private void ClientSidePickUpItem(PhysGrabObject item, bool inheritScale)
@@ -1305,6 +1289,8 @@ namespace ElsaPetMod
             carriedRigidbody = item.GetComponent<Rigidbody>();
             if (carriedRigidbody != null)
             {
+                carriedWasKinematic = carriedRigidbody.isKinematic;
+                clientOriginalGravity = carriedRigidbody.useGravity;
                 if (!carriedRigidbody.isKinematic)
                 {
                     carriedRigidbody.velocity = Vector3.zero;
@@ -1314,6 +1300,7 @@ namespace ElsaPetMod
                 carriedRigidbody.useGravity = false;
             }
 
+            clientItemWasEnabled = item.enabled;
             item.enabled = false; // DESATIVA script nativo do item
 
             item.transform.SetParent(holdPoint, false);
@@ -1357,19 +1344,16 @@ namespace ElsaPetMod
             }
         }
 
-        private void ClientSidePickUpPlayer(PlayerAvatar targetPlayer)
+        private void ClientSidePickUpPlayer(PlayerAvatar targetPlayer, PlayerTumble tumble, Rigidbody body)
         {
             CreateHoldPoint();
             carriedPlayerAvatar = targetPlayer;
-            carriedTumble = GetPlayerTumble(targetPlayer);
-            carriedRigidbody = GetTumbleRigidbody(carriedTumble);
-
-            if (targetPlayer == SemiFunc.PlayerAvatarLocal() && carriedRigidbody != null)
-            {
-                carriedWasKinematic = carriedRigidbody.isKinematic;
-                carriedRigidbody.isKinematic = true;
-                carriedRigidbody.useGravity = false;
-            }
+            carriedTumble = tumble;
+            carriedRigidbody = body;
+            carriedWasKinematic = body.isKinematic;
+            clientOriginalGravity = body.useGravity;
+            body.isKinematic = true;
+            body.useGravity = false;
 
             Collider myCollider = GetComponent<Collider>();
             if (carriedTumble != null)
@@ -1403,14 +1387,14 @@ namespace ElsaPetMod
                 }
             }
 
-            if (carriedPlayerAvatar == SemiFunc.PlayerAvatarLocal() && carriedRigidbody != null)
+            if (carriedRigidbody != null)
             {
                 carriedRigidbody.isKinematic = carriedWasKinematic;
-                carriedRigidbody.useGravity = !carriedWasKinematic;
+                carriedRigidbody.useGravity = clientOriginalGravity;
             }
-            else if (carriedItem != null && carriedRigidbody != null)
+            if (carriedItem != null)
             {
-                carriedItem.enabled = true;
+                carriedItem.enabled = clientItemWasEnabled;
                 carriedItem.transform.SetParent(null, true);
 
                 if (!inheritScale)

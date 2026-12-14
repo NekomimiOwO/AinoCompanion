@@ -4,8 +4,6 @@ using System.Collections.Generic;
 using System.Linq;
 using HarmonyLib;
 using Photon.Pun;
-using RepoSteamNetworking.API;
-using RepoSteamNetworking.Networking;
 using UnityEngine;
 
 namespace ElsaPetMod
@@ -81,8 +79,7 @@ namespace ElsaPetMod
                 PhotonView pv = GetComponent<PhotonView>();
                 if (pv != null)
                 {
-                    var packet = new PetExplodePacket { PetViewID = pv.ViewID, Delay = delay };
-                    RepoSteamNetwork.SendPacket(packet, NetworkDestination.EveryoneExcludingSender);
+                    PetPhotonNetwork.SendToOthers(PetMessage.Explode, pv.ViewID, delay);
                 }
             }
 
@@ -116,8 +113,7 @@ namespace ElsaPetMod
                 PhotonView pv = GetComponent<PhotonView>();
                 if (pv != null)
                 {
-                    var packet = new PetExplodePacket { PetViewID = pv.ViewID, Delay = -1f };
-                    RepoSteamNetwork.SendPacket(packet, NetworkDestination.EveryoneExcludingSender);
+                    PetPhotonNetwork.SendToOthers(PetMessage.Explode, pv.ViewID, -1f);
                 }
             }
 
@@ -210,8 +206,7 @@ namespace ElsaPetMod
                 PhotonView pv = GetComponent<PhotonView>();
                 if (pv != null)
                 {
-                    var packet = new PetExplodePacket { PetViewID = pv.ViewID, Delay = 0f };
-                    RepoSteamNetwork.SendPacket(packet, NetworkDestination.EveryoneExcludingSender);
+                    PetPhotonNetwork.SendToOthers(PetMessage.Explode, pv.ViewID, 0f);
                 }
             }
 

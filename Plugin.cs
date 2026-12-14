@@ -1,18 +1,17 @@
 using BepInEx;
 using BepInEx.Logging;
 using HarmonyLib;
-using RepoSteamNetworking.API;
-using RepoSteamNetworking.API.VersionCompat;
 
 namespace ElsaPetMod
 {
-    [RSNVersionCompatibility(VersionCompatibility.Strict, optional: false)]
     [BepInPlugin(MODGUID, MODNAME, MODVERSION)]
+    [BepInDependency("GenshinImpactOverhaul", "2.0.5")]
+    [BepInDependency("nickklmao.menulib", "2.6.3")]
     public sealed class Plugin : BaseUnityPlugin
     {
         public const string MODGUID = "com.neko3004.aichancompanion";
         public const string MODNAME = "Ai-Chan Companion";
-        public const string MODVERSION = "1.0.3";
+        public const string MODVERSION = "1.0.7";
 
         public static Plugin Instance { get; private set; }
         public static ManualLogSource Log { get; private set; }
@@ -22,7 +21,6 @@ namespace ElsaPetMod
 
         public enum LogCategory
         {
-            SteamNet,
             AiNet,
             AiInteract,
             AiSystem
@@ -46,22 +44,12 @@ namespace ElsaPetMod
 
             PetSettings.Initialize(Config);
 
-            RepoSteamNetwork.RegisterPacket<PetStatePacket>();
-            RepoSteamNetwork.RegisterPacket<PetGiveItemPacket>();
-            RepoSteamNetwork.RegisterPacket<PetSyncPettingPacket>();
-            RepoSteamNetwork.RegisterPacket<PetCarryPlayerPacket>();
-            RepoSteamNetwork.RegisterPacket<PetSyncCarryPacket>();
-            RepoSteamNetwork.RegisterPacket<PetSwitchOwnerPacket>();
-            RepoSteamNetwork.RegisterPacket<PetSpawnPacket>();
-            RepoSteamNetwork.RegisterPacket<PetRequestSyncPacket>();
-            RepoSteamNetwork.RegisterPacket<PetExplodePacket>();
-            RepoSteamNetwork.RegisterPacket<PetClientPreferencesPacket>();
-
             harmony = new Harmony(MODGUID);
 
             try
             {
                 harmony.PatchAll(typeof(Plugin).Assembly);
+                GenshinEmojiCompatibility.Apply(harmony);
                 Log.LogInfo($"{MODNAME} v{MODVERSION} loaded successfully, yay! take good care of me! >.<");
             }
             catch (System.Exception ex)
